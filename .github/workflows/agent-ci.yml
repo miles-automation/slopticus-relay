@@ -1,0 +1,57 @@
+name: Agent CI
+run-name: Agent PR ${{ github.event.number }} head ${{ github.event.pull_request.head.sha }} base ${{ github.event.pull_request.base.sha }} merge ${{ github.sha }}
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+permissions:
+  contents: read
+jobs:
+  verify:
+    name: Agent checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Verify and check out the proposed merge
+        env:
+          READ_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.number }}
+          EXPECTED_BASE: ${{ github.event.pull_request.base.sha }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY_ID" = 1389767518
+          test "$GITHUB_REPOSITORY" = miles-automation/slopticus-relay
+          test "$GITHUB_REF" = "refs/pull/$PR_NUMBER/merge"
+          git init --quiet --template=
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+          GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$READ_TOKEN" | base64 -w0)"
+          export GIT_CONFIG_VALUE_0
+          git fetch --quiet --no-tags --depth=2 https://github.com/miles-automation/slopticus-relay.git "$GITHUB_REF"
+          unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 READ_TOKEN
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P FETCH_HEAD)" = "$EXPECTED_BASE $EXPECTED_HEAD"
+          git checkout --quiet --detach "$GITHUB_SHA"
+      - name: Install locked dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          node_dir="$(find "$RUNNER_TOOL_CACHE/node" -mindepth 1 -maxdepth 1 -name '22.*' -type d | sort -V | tail -1)/x64/bin"
+          test -x "$node_dir/node"
+          export PATH="$node_dir:$PATH"
+          echo "$node_dir" >> "$GITHUB_PATH"
+          node -e 'const [major, minor] = process.versions.node.split(".").map(Number); if (major !== 22 || minor < 18) process.exit(1)'
+          echo 'npm_config_ignore_scripts=true' >> "$GITHUB_ENV"
+          echo 'npm_config_offline=true' >> "$GITHUB_ENV"
+          (cd . && npm ci --ignore-scripts --no-audit --no-fund)
+      - name: Run project checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          make check test build
+          test ! -e dist/local
+          test ! -e dist/adapter.js
+          test ! -e public/local.html
+          RELAY_HOSTNAME=relay.example.com docker compose config --quiet
